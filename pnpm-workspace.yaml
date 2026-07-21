@@ -1,0 +1,17 @@
+packages:
+  - "apps/*"
+
+allowBuilds:
+  keccak: set this to true or false
+  secp256k1: set this to true or false
+  sharp: set this to true or false
+  unrs-resolver: set this to true or false
+
+minimumReleaseAgeExclude:
+  - react-dom@19.2.8
+  - react@19.2.8
+
+onlyBuiltDependencies:
+  - keccak
+  - secp256k1
+  - sharp
