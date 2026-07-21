@@ -1,0 +1,30 @@
+import "server-only";
+
+export type ProductionReadiness = {
+  readyForRealMoney: false;
+  environment: "sandbox" | "production_foundation";
+  services: {
+    database: { configured: boolean; durable: boolean };
+    authentication: { configured: boolean; productionReady: boolean };
+    payments: { provider: string; live: boolean };
+    giwa: { configured: boolean; network: "GIWA Sepolia"; chainId: 91342 };
+  };
+};
+
+export function getProductionReadiness(): ProductionReadiness {
+  const databaseConfigured = Boolean(process.env.DATABASE_URL?.trim());
+  const authConfigured = Boolean(process.env.AUTH_SECRET?.trim());
+  const paymentProvider = process.env.PAYMENT_PROVIDER?.trim() || "demo";
+  const giwaConfigured = Boolean(process.env.GIWA_CONTRIBUTION_REGISTRY_ADDRESS?.trim() && process.env.GIWA_RELAYER_PRIVATE_KEY?.trim());
+
+  return {
+    readyForRealMoney: false,
+    environment: databaseConfigured || authConfigured || giwaConfigured ? "production_foundation" : "sandbox",
+    services: {
+      database: { configured: databaseConfigured, durable: databaseConfigured },
+      authentication: { configured: authConfigured, productionReady: false },
+      payments: { provider: paymentProvider, live: paymentProvider !== "demo" },
+      giwa: { configured: giwaConfigured, network: "GIWA Sepolia", chainId: 91342 },
+    },
+  };
+}
