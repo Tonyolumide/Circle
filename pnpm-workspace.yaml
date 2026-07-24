@@ -1,0 +1,19 @@
+packages:
+  - "apps/*"
+
+allowBuilds:
+  esbuild: true
+  keccak: true
+  secp256k1: true
+  sharp: true
+  unrs-resolver: true
+  workerd: true
+
+minimumReleaseAgeExclude:
+  - react-dom@19.2.8
+  - react@19.2.8
+
+onlyBuiltDependencies:
+  - keccak
+  - secp256k1
+  - sharp

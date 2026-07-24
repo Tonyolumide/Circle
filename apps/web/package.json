@@ -1,0 +1,41 @@
+{
+  "name": "@the-circle/web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "vinext dev",
+    "build": "vinext build",
+    "start": "vinext start",
+    "test": "pnpm build && tsx --test tests/protected-circle-lifecycle.test.ts tests/rendered-html.test.mjs",
+    "lint": "eslint .",
+    "check": "tsc --noEmit && eslint .",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "drizzle-orm": "0.45.2",
+    "ethers": "6.13.5",
+    "next": "16.2.10",
+    "qrcode": "1.5.4",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "1.37.1",
+    "@vitejs/plugin-react": "6.0.2",
+    "@vitejs/plugin-rsc": "0.5.26",
+    "@types/node": "22.10.2",
+    "@types/qrcode": "1.5.6",
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3",
+    "drizzle-kit": "0.31.10",
+    "eslint": "9.39.1",
+    "eslint-config-next": "16.2.10",
+    "react-server-dom-webpack": "19.2.8",
+    "typescript": "5.7.2",
+    "tsx": "4.20.6",
+    "vinext": "0.0.50",
+    "vite": "8.0.13",
+    "wrangler": "4.92.0"
+  },
+  "type": "module"
+}
