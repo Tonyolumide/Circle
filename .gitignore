@@ -1,0 +1,13 @@
+node_modules/
+.next/
+.vinext/
+.wrangler/
+artifacts/
+cache/
+coverage/
+dist/
+typechain-types/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
