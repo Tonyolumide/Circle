@@ -15,7 +15,7 @@ describe("SavingsCircle", function () {
     // Hardhat resolves contract methods at runtime; generated TypeChain bindings are deferred
     // until the application batch, so the test harness uses dynamic contract types for now.
     const token: any = await ethers.deployContract("MockUSDC");
-    const factory: any = await ethers.deployContract("SavingsCircleFactory");
+    const factory: any = await ethers.deployContract("SavingsCircleFactory", [ethers.ZeroAddress, 0]);
     const members = [alice.address, bob.address, carol.address];
 
     for (const member of [alice, bob, carol]) {
@@ -69,7 +69,7 @@ describe("SavingsCircle", function () {
     expect(await circle.currentRecipient()).to.equal(members[0]);
   });
 
-  it("activates only after every member locks one contribution", async function () {
+  it("activates only after every member locks their position-sensitive deposit", async function () {
     const { circle, token, alice, bob, carol, outsider } = await deployFixture();
 
     await expect(circle.connect(outsider).fundDeposit()).to.be.revertedWithCustomError(
@@ -77,8 +77,12 @@ describe("SavingsCircle", function () {
       "NotMember",
     );
 
+    expect(await circle.requiredDepositFor(alice.address)).to.equal(3n * CONTRIBUTION);
+    expect(await circle.requiredDepositFor(bob.address)).to.equal(2n * CONTRIBUTION);
+    expect(await circle.requiredDepositFor(carol.address)).to.equal(CONTRIBUTION);
+
     for (const member of [alice, bob]) {
-      await token.connect(member).approve(circle.target, CONTRIBUTION);
+      await token.connect(member).approve(circle.target, ethers.MaxUint256);
       await circle.connect(member).fundDeposit();
     }
     expect(await circle.status()).to.equal(0);
@@ -86,7 +90,7 @@ describe("SavingsCircle", function () {
     await token.connect(carol).approve(circle.target, CONTRIBUTION);
     await expect(circle.connect(carol).fundDeposit()).to.emit(circle, "CircleActivated");
     expect(await circle.status()).to.equal(1);
-    expect(await token.balanceOf(circle.target)).to.equal(3n * CONTRIBUTION);
+    expect(await token.balanceOf(circle.target)).to.equal(6n * CONTRIBUTION);
   });
 
   it("pulls contributions and pays the correct recipient on schedule", async function () {
@@ -101,10 +105,10 @@ describe("SavingsCircle", function () {
     await time.increaseTo(await circle.nextRoundAt());
     await expect(circle.connect(outsider).processRound())
       .to.emit(circle, "RoundProcessed")
-      .withArgs(0, alice.address, 3n * CONTRIBUTION, anyValue);
+      .withArgs(0, alice.address, 3n * CONTRIBUTION, 3n * CONTRIBUTION, anyValue);
 
-    expect(await token.balanceOf(alice.address)).to.equal(1_100n * USDC);
-    expect(await token.balanceOf(bob.address)).to.equal(800n * USDC);
+    expect(await token.balanceOf(alice.address)).to.equal(900n * USDC);
+    expect(await token.balanceOf(bob.address)).to.equal(700n * USDC);
     expect(await token.balanceOf(carol.address)).to.equal(800n * USDC);
     expect(await circle.currentRecipient()).to.equal(bob.address);
   });
@@ -120,15 +124,15 @@ describe("SavingsCircle", function () {
       .to.emit(circle, "MissedPaymentCovered")
       .withArgs(bob.address, 0, CONTRIBUTION);
 
-    expect(await circle.securityDeposit(bob.address)).to.equal(0);
+    expect(await circle.securityDeposit(bob.address)).to.equal(CONTRIBUTION);
     expect(await circle.missedPayments(bob.address)).to.equal(1);
-    expect(await token.balanceOf(alice.address)).to.equal(1_100n * USDC);
+    expect(await token.balanceOf(alice.address)).to.equal(900n * USDC);
   });
 
   it("reverts atomically when a member misses again without deposit coverage", async function () {
     const { circle, token, alice, bob, carol } = await deployFixture();
     await approveAndFund(circle, token, [alice, bob, carol]);
-    await token.connect(bob).approve(circle.target, 0);
+    await token.connect(carol).approve(circle.target, 0);
 
     await time.increaseTo(await circle.nextRoundAt());
     await circle.processRound();
@@ -137,7 +141,7 @@ describe("SavingsCircle", function () {
     await time.increaseTo(await circle.nextRoundAt());
     await expect(circle.processRound())
       .to.be.revertedWithCustomError(circle, "InsufficientPaymentCoverage")
-      .withArgs(bob.address);
+      .withArgs(carol.address);
     expect(await token.balanceOf(alice.address)).to.equal(aliceBalanceBefore);
     expect(await circle.currentRound()).to.equal(1);
   });
@@ -154,10 +158,11 @@ describe("SavingsCircle", function () {
     expect(await circle.status()).to.equal(2);
     expect(await circle.currentRecipient()).to.equal(ethers.ZeroAddress);
 
-    for (const member of [alice, bob, carol]) {
+    for (const [index, member] of [alice, bob, carol].entries()) {
+      const expectedDeposit = [3n, 2n, 1n][index] * CONTRIBUTION;
       await expect(circle.connect(member).withdrawDeposit())
         .to.emit(circle, "DepositWithdrawn")
-        .withArgs(member.address, CONTRIBUTION);
+        .withArgs(member.address, expectedDeposit);
       expect(await token.balanceOf(member.address)).to.equal(1_000n * USDC);
     }
     expect(await token.balanceOf(circle.target)).to.equal(0);
@@ -165,7 +170,7 @@ describe("SavingsCircle", function () {
 
   it("lets funded members recover deposits if the coordinator cancels before activation", async function () {
     const { circle, token, coordinator, alice, outsider } = await deployFixture();
-    await token.connect(alice).approve(circle.target, CONTRIBUTION);
+    await token.connect(alice).approve(circle.target, 3n * CONTRIBUTION);
     await circle.connect(alice).fundDeposit();
 
     await expect(circle.connect(outsider).cancelBeforeActivation()).to.be.revertedWithCustomError(

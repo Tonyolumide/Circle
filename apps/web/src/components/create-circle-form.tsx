@@ -4,7 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { CircleModeGuide } from "@/components/circle-mode-guide";
-import type { SandboxCircle } from "@/lib/sandbox-store";
+import { requiredDepositRoundsForPosition, type SandboxCircle } from "@/lib/sandbox-store";
 import { currencyOptions, currencySymbol, formatMoney, type SupportedCurrency } from "@/lib/currency";
 import { savingsGoals, type SavingsGoal } from "@/lib/circle-goals";
 import { cycleLength } from "@/lib/circle-terms";
@@ -124,7 +124,7 @@ export function CreateCircleForm() {
               <label className={journey === "existing" ? "selected" : ""}><input type="radio" name="journey" checked={journey === "existing"} onChange={() => setJourney("existing")} /><span aria-hidden="true">↳</span><b>Bring an existing circle</b><small>Keep your people, rules, payout order, and current round. Everyone accepts Protected payments before activation.</small></label>
               <label className={journey === "new" ? "selected" : ""}><input type="radio" name="journey" checked={journey === "new"} onChange={() => { setJourney("new"); setCurrentRound(1); }} /><span aria-hidden="true">＋</span><b>Start a new circle</b><small>Set the rules and use Protected payments from the beginning.</small></label>
             </div>
-            <aside className="plain-language-note">Protected means wallet payments, provider verification, one-contribution security deposits, and automatic payout rules. Tracker is no longer offered for new circles.</aside>
+            <aside className="plain-language-note">Member Protected means wallet payments, provider verification, and refundable deposits sized by payout risk: earlier positions provide more cover than later positions. There is no external guarantor, so an uncovered miss pauses the circle before anyone is underpaid.</aside>
           </div>
         ) : null}
 
@@ -155,8 +155,8 @@ export function CreateCircleForm() {
             <p className="eyebrow">Step 3 of 4</p><h2>{visibility === "discoverable" ? "Invite anyone you already know." : "Add people in payout order."}</h2><p>{visibility === "discoverable" ? "This is optional. Any remaining places can be filled by people who find the circle through the shared goal." : "You are the organiser and start at position one. Move invited members until the order matches your agreement."}</p>
             <div className="member-input-row"><input aria-label="Member name" value={newMember} onChange={(event) => setNewMember(event.target.value)} placeholder="Add a member by name" /><button type="button" onClick={addMember}>Add member</button></div>
             <ol className="payout-order-editor">
-              <li><span>1</span><div><b>You</b><small>Organizer · confirmed account</small></div></li>
-              {members.map((member, index) => <li key={member}><span>{index + 2}</span><div><b>{member}</b><small>Invitation pending</small></div><div className="order-controls"><button aria-label={`Move ${member} earlier`} disabled={index === 0} type="button" onClick={() => moveMember(index, -1)}>↑</button><button aria-label={`Move ${member} later`} disabled={index === members.length - 1} type="button" onClick={() => moveMember(index, 1)}>↓</button><button aria-label={`Remove ${member}`} type="button" onClick={() => setMembers((current) => current.filter((item) => item !== member))}>×</button></div></li>)}
+              <li><span>1</span><div><b>You</b><small>Organizer · {requiredDepositRoundsForPosition(1, targetMembers)}-contribution refundable deposit</small></div></li>
+              {members.map((member, index) => <li key={member}><span>{index + 2}</span><div><b>{member}</b><small>Invitation pending · {requiredDepositRoundsForPosition(index + 2, targetMembers)}-contribution refundable deposit</small></div><div className="order-controls"><button aria-label={`Move ${member} earlier`} disabled={index === 0} type="button" onClick={() => moveMember(index, -1)}>↑</button><button aria-label={`Move ${member} later`} disabled={index === members.length - 1} type="button" onClick={() => moveMember(index, 1)}>↓</button><button aria-label={`Remove ${member}`} type="button" onClick={() => setMembers((current) => current.filter((item) => item !== member))}>×</button></div></li>)}
             </ol>
           </div>
         ) : null}
@@ -164,8 +164,8 @@ export function CreateCircleForm() {
         {step === 3 ? (
           <div className="review-stage">
             <p className="eyebrow">Step 4 of 4</p><h2>Review everything before the circle opens.</h2><p>This is the Protected commitment every invited or matched member will see.</p>
-            <div className="review-summary-grid"><div><span>Starting point</span><b>{journey === "existing" ? `Migrated circle · Round ${currentRound}` : "New circle"}</b></div><div><span>Refundable deposit</span><b>{formatMoney(amount, currency)} per member</b></div><div><span>Each member pays</span><b>{formatMoney(amount, currency)} {cadence}</b></div><div><span>Each member receives</span><b>{formatMoney(targetAmount, currency)}</b></div><div><span>Complete group</span><b>{targetMembers} members · {cycleLength(targetMembers, cadence)}</b></div><div><span>Final-position bonus</span><b>{formatMoney(Math.round(amount * 0.02 * 100) / 100, currency)} from reward pool</b></div></div>
-            <CircleModeGuide mode={mode} compact />
+            <div className="review-summary-grid"><div><span>Starting point</span><b>{journey === "existing" ? `Migrated circle · Round ${currentRound}` : "New circle"}</b></div><div><span>Refundable deposit</span><b>1–3 contributions by payout position</b></div><div><span>Each member pays</span><b>{formatMoney(amount, currency)} {cadence}</b></div><div><span>Each member receives</span><b>{formatMoney(targetAmount, currency)}</b></div><div><span>Complete group</span><b>{targetMembers} members · {cycleLength(targetMembers, cadence)}</b></div><div><span>Final-position bonus</span><b>{formatMoney(Math.round(amount * 0.02 * 100) / 100, currency)} from reward pool</b></div></div>
+            <CircleModeGuide mode={mode} currency={currency} compact />
             <div className="final-order"><span>Payout order</span><p>{["You", ...members].map((member, index) => <b key={member}>{index + 1}. {member}</b>)}</p></div>
           </div>
         ) : null}

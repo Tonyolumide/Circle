@@ -2,6 +2,20 @@ import { createHash, randomUUID } from "node:crypto";
 import { formatMoney, type SupportedCurrency } from "@/lib/currency";
 import type { SavingsGoal } from "@/lib/circle-goals";
 import { getSandboxSwapQuote } from "@/lib/wallet-fx";
+import {
+  accountAvailableBalanceMinor,
+  accountHeldMinor,
+  accountPostedBalanceMinor,
+  createLedgerState,
+  postLedgerTransaction,
+  restoreLedgerState,
+  snapshotLedgerState,
+  type LedgerAccount,
+  type LedgerState,
+  type LedgerStateSnapshot,
+  type PostingInput,
+} from "@/lib/ledger";
+import { buildReputationProfile } from "@/lib/reputation";
 
 export type SandboxAccount = {
   id: string;
@@ -17,6 +31,31 @@ export type SandboxAccount = {
 export type CircleMode = "tracker" | "protected";
 export type CircleRole = "organizer" | "member";
 export type ContributionStatus = "awaiting" | "reported" | "confirmed" | "verified" | "late";
+export type ProtectionType = "member_backed" | "reserve_backed";
+
+export type ProtectionClaim = {
+  id: string;
+  memberId: string;
+  round: number;
+  amount: number;
+  status: "paid" | "recovery_due";
+  createdAt: string;
+};
+
+export type ProtectionPolicy = {
+  type: ProtectionType;
+  label: "Member Protected" | "Payout Guaranteed";
+  payoutGuaranteed: boolean;
+  depositRounds: number;
+  earlySlotRule: "earned" | "underwritten";
+  gracePeriodDays: number;
+  retryScheduleDays: number[];
+  guarantorName?: string;
+  requiredCoverage: number;
+  coverageLimit: number;
+  coverageRemaining: number;
+  coverageStatus: "member_funded" | "reserved" | "exhausted" | "released";
+};
 
 export type SandboxCircleMember = {
   id: string;
@@ -28,6 +67,10 @@ export type SandboxCircleMember = {
   paymentRail: "Bank" | "Card" | "Mobile money" | "Cash" | "Wallet";
   contributionStatus: ContributionStatus;
   securityDepositStatus?: "due" | "funded" | "refunded" | "used";
+  requiredDepositAmount?: number;
+  securityDepositRemaining?: number;
+  missedPayments?: number;
+  arrearsStatus?: "clear" | "deposit_used" | "recovery_due";
   reportedAt?: string;
   confirmedAt?: string;
   payoutPreference?: {
@@ -52,11 +95,13 @@ export type SandboxCircle = {
   contribution: number;
   currency: SupportedCurrency;
   cadence: "weekly" | "fortnightly" | "monthly";
-  status: "forming" | "active" | "completed";
+  status: "forming" | "active" | "paused" | "completed";
   currentRound: number;
   completedRounds: number[];
   completedAt?: string;
   completionReward?: number;
+  protectionPolicy: ProtectionPolicy;
+  protectionClaims: ProtectionClaim[];
   nextDueDate: string;
   organizerAccountId: string;
   inviteCode: string;
@@ -122,6 +167,7 @@ export type SandboxStore = {
   accounts: Map<string, SandboxAccount>;
   circles: Map<string, SandboxCircle>;
   walletBalances: Map<string, number>;
+  ledger: LedgerState;
   settlements: Map<string, SettlementRecord>;
   settlementByEvent: Map<string, string>;
   activities: ActivityRecord[];
@@ -129,10 +175,11 @@ export type SandboxStore = {
 };
 
 export type SandboxStoreSnapshot = {
-  version: 1;
+  version: 1 | 2;
   accounts: [string, SandboxAccount][];
   circles: [string, SandboxCircle][];
   walletBalances: [string, number][];
+  ledger?: LedgerStateSnapshot;
   settlements: [string, SettlementRecord][];
   settlementByEvent: [string, string][];
   activities: ActivityRecord[];
@@ -153,6 +200,41 @@ function initialsFor(name: string) {
 
 function slugFor(value: string) {
   return value.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || `circle-${randomUUID().slice(0, 8)}`;
+}
+
+export function requiredDepositRoundsForPosition(position: number, memberCount: number) {
+  const edgeSize = Math.max(1, Math.ceil(memberCount * 0.2));
+  if (position <= edgeSize) return 3;
+  if (position > memberCount - edgeSize) return 1;
+  return 2;
+}
+
+function requiredDepositAmount(position: number, memberCount: number, contribution: number) {
+  return roundedMoney(requiredDepositRoundsForPosition(position, memberCount) * contribution);
+}
+
+function totalRequiredMemberCover(contribution: number, memberCount: number) {
+  return roundedMoney(Array.from(
+    { length: memberCount },
+    (_, index) => requiredDepositAmount(index + 1, memberCount, contribution),
+  ).reduce((total, amount) => total + amount, 0));
+}
+
+function memberBackedPolicy(contribution: number, memberCount = 1): ProtectionPolicy {
+  const totalMemberCover = totalRequiredMemberCover(contribution, memberCount);
+  return {
+    type: "member_backed",
+    label: "Member Protected",
+    payoutGuaranteed: false,
+    depositRounds: 3,
+    earlySlotRule: "earned",
+    gracePeriodDays: 3,
+    retryScheduleDays: [1, 3],
+    requiredCoverage: 0,
+    coverageLimit: totalMemberCover,
+    coverageRemaining: totalMemberCover,
+    coverageStatus: "member_funded",
+  };
 }
 
 function seedStore(): SandboxStore {
@@ -184,6 +266,8 @@ function seedStore(): SandboxStore {
     status: "forming",
     currentRound: 1,
     completedRounds: [],
+    protectionPolicy: memberBackedPolicy(20_000, 10),
+    protectionClaims: [],
     nextDueDate: "2026-07-28T17:00:00.000Z",
     organizerAccountId: "demo_sarah",
     inviteCode: "FG-7K4P2Q",
@@ -215,6 +299,8 @@ function seedStore(): SandboxStore {
     status: "active",
     currentRound: 4,
     completedRounds: [1, 2, 3],
+    protectionPolicy: memberBackedPolicy(50, 5),
+    protectionClaims: [],
     nextDueDate: "2026-07-24T17:00:00.000Z",
     organizerAccountId: account.id,
     inviteCode: "MC-2H8R5N",
@@ -232,6 +318,7 @@ function seedStore(): SandboxStore {
     accounts: new Map([[account.id, account]]),
     circles: new Map([[familyGoals.id, familyGoals], [marketCircle.id, marketCircle]]),
     walletBalances: new Map(),
+    ledger: createLedgerState(),
     settlements: new Map(),
     settlementByEvent: new Map(),
     activities: [
@@ -251,9 +338,24 @@ function seedStore(): SandboxStore {
 export function getSandboxStore() {
   if (!globalThis.circleSandboxStore) globalThis.circleSandboxStore = seedStore();
   globalThis.circleSandboxStore.walletBalances ??= new Map();
+  globalThis.circleSandboxStore.ledger ??= createLedgerState();
   for (const circle of globalThis.circleSandboxStore.circles.values()) {
     circle.status ??= circle.members.length < circle.targetMembers ? "forming" : "active";
     circle.completedRounds ??= [];
+    circle.protectionPolicy ??= memberBackedPolicy(circle.contribution, circle.targetMembers);
+    circle.protectionClaims ??= [];
+    for (const member of circle.members) {
+      member.missedPayments ??= 0;
+      member.arrearsStatus ??= "clear";
+      member.requiredDepositAmount ??= requiredDepositAmount(
+        member.payoutPosition,
+        circle.targetMembers,
+        circle.contribution,
+      );
+      member.securityDepositRemaining ??= member.securityDepositStatus === "funded"
+        ? member.requiredDepositAmount
+        : 0;
+    }
   }
   return globalThis.circleSandboxStore;
 }
@@ -261,10 +363,11 @@ export function getSandboxStore() {
 export function snapshotSandboxStore(): SandboxStoreSnapshot {
   const store = getSandboxStore();
   return {
-    version: 1,
+    version: 2,
     accounts: [...store.accounts.entries()],
     circles: [...store.circles.entries()],
     walletBalances: [...store.walletBalances.entries()],
+    ledger: snapshotLedgerState(store.ledger),
     settlements: [...store.settlements.entries()],
     settlementByEvent: [...store.settlementByEvent.entries()],
     activities: store.activities,
@@ -273,11 +376,12 @@ export function snapshotSandboxStore(): SandboxStoreSnapshot {
 }
 
 export function restoreSandboxStore(snapshot: SandboxStoreSnapshot) {
-  if (snapshot.version !== 1) throw new Error("Unsupported sandbox data version");
+  if (![1, 2].includes(snapshot.version)) throw new Error("Unsupported sandbox data version");
   globalThis.circleSandboxStore = {
     accounts: new Map(snapshot.accounts),
     circles: new Map(snapshot.circles),
     walletBalances: new Map(snapshot.walletBalances),
+    ledger: restoreLedgerState(snapshot.ledger),
     settlements: new Map(snapshot.settlements),
     settlementByEvent: new Map(snapshot.settlementByEvent),
     activities: snapshot.activities,
@@ -289,6 +393,22 @@ export function restoreSandboxStore(snapshot: SandboxStoreSnapshot) {
 export function getAdminOverview() {
   const store = getSandboxStore();
   const circles = [...store.circles.values()];
+  const completedCircles = circles.filter((circle) => circle.status === "completed");
+  const completedOrganizers = new Set(completedCircles.map((circle) => circle.organizerAccountId));
+  const repeatOrganizers = [...completedOrganizers].filter((accountId) => {
+    const completionDates = completedCircles
+      .filter((circle) => circle.organizerAccountId === accountId && circle.completedAt)
+      .map((circle) => circle.completedAt!);
+    return circles.some((circle) =>
+      circle.organizerAccountId === accountId
+      && completionDates.some((completedAt) => circle.createdAt > completedAt),
+    );
+  });
+  const organizerReferrals = circles.reduce((total, circle) => total + circle.members.filter((member) =>
+    member.accountId
+    && member.accountId !== circle.organizerAccountId
+    && circles.some((candidate) => candidate.organizerAccountId === member.accountId),
+  ).length, 0);
   const payoutPreferences = circles.flatMap((circle) => circle.members
     .filter((member) => member.payoutPreference)
     .map((member) => ({ circle, member, preference: member.payoutPreference! })))
@@ -299,6 +419,14 @@ export function getAdminOverview() {
     openCircles: circles.filter((circle) => circle.mode === "protected" && circle.visibility === "discoverable" && circle.members.length < circle.targetMembers).length,
     depositsDue: circles.flatMap((circle) => circle.members).filter((member) => member.securityDepositStatus === "due").length,
     settlements: store.settlements.size,
+    ledgerTransactions: store.ledger.transactions.size,
+    ledgerPostings: store.ledger.postings.length,
+    activeHolds: [...store.ledger.holds.values()].filter((hold) => hold.status === "active").length,
+    reconciliationBreaks: [...store.ledger.reconciliations.values()].filter((record) => record.status === "investigating").length,
+    completedCircles: completedCircles.length,
+    repeatOrganizerRate: completedOrganizers.size ? Math.round((repeatOrganizers.length / completedOrganizers.size) * 100) : 0,
+    organizerReferrals,
+    openRecoveries: circles.flatMap((circle) => circle.members).filter((member) => member.arrearsStatus === "recovery_due").length,
     payoutPreferences,
   };
 }
@@ -311,13 +439,164 @@ function roundedMoney(amount: number) {
   return Math.round((amount + Number.EPSILON) * 100) / 100;
 }
 
+function toMinor(amount: number) {
+  return BigInt(Math.round((amount + Number.EPSILON) * 100));
+}
+
+function fromMinor(amountMinor: bigint) {
+  return Number(amountMinor) / 100;
+}
+
+function ledgerAccount(input: {
+  id: string;
+  ownerType: LedgerAccount["ownerType"];
+  ownerId?: string;
+  accountType: LedgerAccount["accountType"];
+  purpose: string;
+  currency: SupportedCurrency;
+}): PostingInput["account"] {
+  return {
+    ...input,
+    normalBalance: input.accountType === "asset" || input.accountType === "expense" ? "debit" : "credit",
+  };
+}
+
+function userAvailableAccount(accountId: string, currency: SupportedCurrency) {
+  return ledgerAccount({
+    id: `liability:user:${accountId}:available:${currency}`,
+    ownerType: "user",
+    ownerId: accountId,
+    accountType: "liability",
+    purpose: "available",
+    currency,
+  });
+}
+
+function userDepositAccount(accountId: string, circleId: string, currency: SupportedCurrency) {
+  return ledgerAccount({
+    id: `liability:user:${accountId}:circle:${circleId}:security-deposit:${currency}`,
+    ownerType: "user",
+    ownerId: accountId,
+    accountType: "liability",
+    purpose: `security-deposit:${circleId}`,
+    currency,
+  });
+}
+
+function roundPotAccount(circleId: string, round: number, currency: SupportedCurrency) {
+  return ledgerAccount({
+    id: `liability:circle:${circleId}:round:${round}:pot:${currency}`,
+    ownerType: "circle",
+    ownerId: circleId,
+    accountType: "liability",
+    purpose: `round:${round}:pot`,
+    currency,
+  });
+}
+
+function rewardBudgetAccount(circleId: string, currency: SupportedCurrency) {
+  return ledgerAccount({
+    id: `equity:treasury:completion-reward-budget:${circleId}:${currency}`,
+    ownerType: "treasury",
+    ownerId: circleId,
+    accountType: "equity",
+    purpose: `completion-reward-budget:${circleId}`,
+    currency,
+  });
+}
+
+function protectionCapitalAccount(circleId: string, currency: SupportedCurrency) {
+  return ledgerAccount({
+    id: `equity:protection-reserve:${circleId}:${currency}`,
+    ownerType: "protection_reserve",
+    ownerId: circleId,
+    accountType: "equity",
+    purpose: "reserved-protection-capital",
+    currency,
+  });
+}
+
+function providerClearingAccount(currency: SupportedCurrency) {
+  return ledgerAccount({
+    id: `asset:provider:sandbox-clearing:${currency}`,
+    ownerType: "provider",
+    ownerId: "sandbox",
+    accountType: "asset",
+    purpose: "clearing",
+    currency,
+  });
+}
+
+function syncWalletProjection(accountId: string, currency: SupportedCurrency) {
+  const store = getSandboxStore();
+  const balance = fromMinor(accountAvailableBalanceMinor(store.ledger, userAvailableAccount(accountId, currency).id));
+  store.walletBalances.set(walletBalanceKey(accountId, currency), balance);
+  return balance;
+}
+
+function postSandboxLedger(input: Parameters<typeof postLedgerTransaction>[1]) {
+  return postLedgerTransaction(getSandboxStore().ledger, input);
+}
+
+function ensureRewardBudget(circle: SandboxCircle, amount: number) {
+  const state = getSandboxStore().ledger;
+  const account = rewardBudgetAccount(circle.id, circle.currency);
+  if (accountPostedBalanceMinor(state, account.id) >= toMinor(amount)) return;
+  postSandboxLedger({
+    transactionType: "completion_reward_budget_funded",
+    idempotencyKey: `reward:${circle.id}:budget-funded`,
+    correlationId: circle.id,
+    metadata: { circleId: circle.id, sandboxSponsor: true },
+    postings: [
+      { account: providerClearingAccount(circle.currency), direction: "debit", amountMinor: toMinor(amount) },
+      { account, direction: "credit", amountMinor: toMinor(amount) },
+    ],
+  });
+}
+
+function ensureProtectionCapital(circle: SandboxCircle, amount: number) {
+  const state = getSandboxStore().ledger;
+  const account = protectionCapitalAccount(circle.id, circle.currency);
+  if (accountPostedBalanceMinor(state, account.id) >= toMinor(amount)) return;
+  postSandboxLedger({
+    transactionType: "protection_reserve_capital_funded",
+    idempotencyKey: `protection:${circle.id}:capital-funded`,
+    correlationId: circle.id,
+    metadata: { circleId: circle.id, sandboxSponsor: true },
+    postings: [
+      { account: providerClearingAccount(circle.currency), direction: "debit", amountMinor: toMinor(amount) },
+      { account, direction: "credit", amountMinor: toMinor(amount) },
+    ],
+  });
+}
+
 export function getWalletBalances(accountId: string) {
   return Object.fromEntries(
     (["GBP", "NGN", "USD", "EUR"] as SupportedCurrency[]).map((currency) => [
       currency,
-      getSandboxStore().walletBalances.get(walletBalanceKey(accountId, currency)) ?? 0,
+      syncWalletProjection(accountId, currency),
     ]),
   ) as Record<SupportedCurrency, number>;
+}
+
+export function getSandboxLedger() {
+  return getSandboxStore().ledger;
+}
+
+export function getLedgerBalanceSummaries(accountId: string) {
+  const ledger = getSandboxStore().ledger;
+  return Object.fromEntries((["GBP", "NGN", "USD", "EUR"] as SupportedCurrency[]).map((currency) => {
+    const accountIdForCurrency = userAvailableAccount(accountId, currency).id;
+    const postedMinor = accountPostedBalanceMinor(ledger, accountIdForCurrency);
+    const heldMinor = accountHeldMinor(ledger, accountIdForCurrency);
+    return [currency, {
+      posted: fromMinor(postedMinor),
+      pendingCredits: 0,
+      pendingDebits: 0,
+      held: fromMinor(heldMinor),
+      available: fromMinor(postedMinor - heldMinor),
+    }];
+  }));
 }
 
 export function addSandboxWalletFunds(input: {
@@ -329,10 +608,30 @@ export function addSandboxWalletFunds(input: {
   network?: "GIWA Sepolia";
 }) {
   const store = getSandboxStore();
-  const key = walletBalanceKey(input.accountId, input.currency);
-  const balance = roundedMoney((store.walletBalances.get(key) ?? 0) + input.amount);
-  store.walletBalances.set(key, balance);
   const createdAt = new Date().toISOString();
+  const depositReference = `sandbox_deposit_${randomUUID()}`;
+  postSandboxLedger({
+    transactionType: "wallet_deposit",
+    idempotencyKey: depositReference,
+    externalReference: depositReference,
+    metadata: { accountId: input.accountId, method: input.method },
+    postings: [
+      {
+        account: ledgerAccount({
+          id: `asset:provider:sandbox-clearing:${input.currency}`,
+          ownerType: "provider",
+          ownerId: "sandbox",
+          accountType: "asset",
+          purpose: "clearing",
+          currency: input.currency,
+        }),
+        direction: "debit",
+        amountMinor: toMinor(input.amount),
+      },
+      { account: userAvailableAccount(input.accountId, input.currency), direction: "credit", amountMinor: toMinor(input.amount) },
+    ],
+  });
+  const balance = syncWalletProjection(input.accountId, input.currency);
   const methodLabel = {
     bank_transfer: "Bank transfer",
     debit_card: "Debit card",
@@ -368,14 +667,34 @@ export function sendSandboxWalletFunds(input: {
   destination: string;
 }) {
   const store = getSandboxStore();
-  const key = walletBalanceKey(input.accountId, input.currency);
-  const currentBalance = store.walletBalances.get(key) ?? 0;
+  const currentBalance = syncWalletProjection(input.accountId, input.currency);
   if (currentBalance < input.amount) {
     return { error: "Your wallet balance is too low for this transfer", status: 409 } as const;
   }
-  const balance = roundedMoney(currentBalance - input.amount);
-  store.walletBalances.set(key, balance);
   const createdAt = new Date().toISOString();
+  const withdrawalReference = `sandbox_withdrawal_${randomUUID()}`;
+  postSandboxLedger({
+    transactionType: "wallet_withdrawal",
+    idempotencyKey: withdrawalReference,
+    externalReference: withdrawalReference,
+    metadata: { accountId: input.accountId, method: input.method },
+    postings: [
+      { account: userAvailableAccount(input.accountId, input.currency), direction: "debit", amountMinor: toMinor(input.amount) },
+      {
+        account: ledgerAccount({
+          id: `asset:provider:sandbox-clearing:${input.currency}`,
+          ownerType: "provider",
+          ownerId: "sandbox",
+          accountType: "asset",
+          purpose: "clearing",
+          currency: input.currency,
+        }),
+        direction: "credit",
+        amountMinor: toMinor(input.amount),
+      },
+    ],
+  });
+  const balance = syncWalletProjection(input.accountId, input.currency);
   const methodLabel = {
     bank_account: "Bank account",
     mobile_money: "Mobile money",
@@ -418,20 +737,48 @@ export function swapSandboxWalletFunds(input: {
   to: SupportedCurrency;
 }) {
   const store = getSandboxStore();
-  const sourceKey = walletBalanceKey(input.accountId, input.from);
-  const targetKey = walletBalanceKey(input.accountId, input.to);
-  const sourceBalance = store.walletBalances.get(sourceKey) ?? 0;
+  const sourceBalance = syncWalletProjection(input.accountId, input.from);
   if (sourceBalance < input.amount) {
     return { error: `Your ${input.from} balance is too low for this swap`, status: 409 } as const;
   }
 
   const quote = getSandboxSwapQuote(input.from, input.to, input.amount);
-  const nextSourceBalance = roundedMoney(sourceBalance - input.amount);
-  const nextTargetBalance = roundedMoney((store.walletBalances.get(targetKey) ?? 0) + quote.targetAmount);
-  store.walletBalances.set(sourceKey, nextSourceBalance);
-  store.walletBalances.set(targetKey, nextTargetBalance);
-
   const createdAt = new Date().toISOString();
+  const swapReference = `sandbox_swap_${randomUUID()}`;
+  postSandboxLedger({
+    transactionType: "wallet_fx_swap",
+    idempotencyKey: swapReference,
+    externalReference: swapReference,
+    metadata: { accountId: input.accountId, from: input.from, to: input.to, rate: quote.rate },
+    postings: [
+      { account: userAvailableAccount(input.accountId, input.from), direction: "debit", amountMinor: toMinor(input.amount) },
+      {
+        account: ledgerAccount({
+          id: `liability:system:fx-bridge:${input.from}`,
+          ownerType: "system",
+          accountType: "liability",
+          purpose: "fx-bridge",
+          currency: input.from,
+        }),
+        direction: "credit",
+        amountMinor: toMinor(input.amount),
+      },
+      {
+        account: ledgerAccount({
+          id: `asset:system:fx-bridge:${input.to}`,
+          ownerType: "system",
+          accountType: "asset",
+          purpose: "fx-bridge",
+          currency: input.to,
+        }),
+        direction: "debit",
+        amountMinor: toMinor(quote.targetAmount),
+      },
+      { account: userAvailableAccount(input.accountId, input.to), direction: "credit", amountMinor: toMinor(quote.targetAmount) },
+    ],
+  });
+  syncWalletProjection(input.accountId, input.from);
+  syncWalletProjection(input.accountId, input.to);
   store.activities.unshift({
     id: `act_${randomUUID()}`,
     accountId: input.accountId,
@@ -471,15 +818,24 @@ export function contributeFromSandboxWallet(input: { accountId: string; circleId
   if (!member) return { error: "You are not a member of this circle", status: 403 } as const;
   if (member.securityDepositStatus !== "funded") return { error: "Fund your refundable security deposit before making circle contributions", status: 409 } as const;
   if (circle.members.length < circle.targetMembers) return { error: `This circle needs ${circle.targetMembers - circle.members.length} more member${circle.targetMembers - circle.members.length === 1 ? "" : "s"} before contributions begin`, status: 409 } as const;
+  if (circle.status !== "active") return { error: "This circle cannot collect contributions until every required deposit and reserve reservation is confirmed", status: 409 } as const;
   if (member.contributionStatus === "verified") return { error: "Your contribution for this round is already complete", status: 409 } as const;
-  const key = walletBalanceKey(input.accountId, circle.currency);
-  const currentBalance = store.walletBalances.get(key) ?? 0;
+  const currentBalance = syncWalletProjection(input.accountId, circle.currency);
   if (currentBalance < circle.contribution) {
     return { error: `Add at least ${formatMoney(roundedMoney(circle.contribution - currentBalance), circle.currency, 2)} more to your wallet first`, status: 409 } as const;
   }
-  const balance = roundedMoney(currentBalance - circle.contribution);
-  store.walletBalances.set(key, balance);
   const createdAt = new Date().toISOString();
+  postSandboxLedger({
+    transactionType: "circle_contribution",
+    idempotencyKey: `circle:${circle.id}:round:${circle.currentRound}:member:${member.id}:contribution`,
+    correlationId: `${circle.id}:${circle.currentRound}`,
+    metadata: { accountId: input.accountId, circleId: circle.id, round: circle.currentRound },
+    postings: [
+      { account: userAvailableAccount(input.accountId, circle.currency), direction: "debit", amountMinor: toMinor(circle.contribution) },
+      { account: roundPotAccount(circle.id, circle.currentRound, circle.currency), direction: "credit", amountMinor: toMinor(circle.contribution) },
+    ],
+  });
+  const balance = syncWalletProjection(input.accountId, circle.currency);
   member.contributionStatus = "verified";
   member.paymentRail = "Wallet";
   member.reportedAt = createdAt;
@@ -565,6 +921,11 @@ export function getAccountTrustSummary(accountId: string) {
   };
 }
 
+export function getReputationProfile(accountId: string) {
+  const store = getSandboxStore();
+  return buildReputationProfile(accountId, [...store.circles.values()], [...store.settlements.values()]);
+}
+
 export function getCircleTrustSummary(circle: SandboxCircle) {
   const completedPayments = circle.members.filter((member) => ["confirmed", "verified"].includes(member.contributionStatus)).length;
   return {
@@ -583,6 +944,23 @@ export function getCircleByInviteCode(inviteCode: string) {
 
 export function roleForAccount(circle: SandboxCircle, accountId: string): CircleRole | undefined {
   return circle.members.find((member) => member.accountId === accountId)?.role;
+}
+
+export function refreshCircleActivation(circle: SandboxCircle) {
+  if (circle.status === "completed" || circle.status === "paused") return circle.status;
+  const full = circle.members.length >= circle.targetMembers;
+  if (circle.mode === "tracker") {
+    circle.status = full ? "active" : "forming";
+    return circle.status;
+  }
+  const depositsFunded = circle.members.every((member) => member.securityDepositStatus === "funded");
+  const reserveReady = circle.protectionPolicy.type === "member_backed"
+    || (
+      circle.protectionPolicy.coverageStatus === "reserved"
+      && circle.protectionPolicy.coverageRemaining >= circle.protectionPolicy.requiredCoverage
+    );
+  circle.status = full && depositsFunded && reserveReady ? "active" : "forming";
+  return circle.status;
 }
 
 export function createSandboxCircle(input: {
@@ -622,9 +1000,11 @@ export function createSandboxCircle(input: {
     contribution: input.contribution,
     currency: input.currency,
     cadence: input.cadence,
-    status: names.length >= input.targetMembers ? "active" : "forming",
+    status: input.mode === "tracker" && names.length >= input.targetMembers ? "active" : "forming",
     currentRound: Math.max(1, Math.min(input.currentRound, names.length)),
     completedRounds: [],
+    protectionPolicy: memberBackedPolicy(input.contribution, input.targetMembers),
+    protectionClaims: [],
     nextDueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
     organizerAccountId: account.id,
     inviteCode: `${initialsFor(input.name).slice(0, 2) || "CI"}-${randomUUID().replaceAll("-", "").slice(0, 6).toUpperCase()}`,
@@ -639,8 +1019,25 @@ export function createSandboxCircle(input: {
       paymentRail: input.mode === "tracker" ? "Cash" : "Bank",
       contributionStatus: "awaiting",
       securityDepositStatus: input.mode === "protected" ? "due" : undefined,
+      requiredDepositAmount: input.mode === "protected"
+        ? requiredDepositAmount(index + 1, input.targetMembers, input.contribution)
+        : undefined,
+      securityDepositRemaining: 0,
+      missedPayments: 0,
+      arrearsStatus: "clear",
     })),
   };
+  const rewardBudget = roundedMoney(circle.targetAmount * 0.02);
+  postSandboxLedger({
+    transactionType: "completion_reward_budget_funded",
+    idempotencyKey: `reward:${circle.id}:budget-funded`,
+    correlationId: circle.id,
+    metadata: { circleId: circle.id, sandboxSponsor: true },
+    postings: [
+      { account: providerClearingAccount(circle.currency), direction: "debit", amountMinor: toMinor(rewardBudget) },
+      { account: rewardBudgetAccount(circle.id, circle.currency), direction: "credit", amountMinor: toMinor(rewardBudget) },
+    ],
+  });
   store.circles.set(id, circle);
   store.activities.unshift({ id: `act_${randomUUID()}`, accountId: account.id, title: input.journey === "existing" ? `${circle.name} imported` : `${circle.name} created`, detail: `${circle.tradition} · ${circle.mode === "tracker" ? "Tracker" : "Protected"} mode`, category: "circle", occurredAt: createdAt });
   return circle;
@@ -663,11 +1060,17 @@ export function joinSandboxCircle(inviteCode: string, accountId: string) {
     paymentRail: circle.mode === "tracker" ? "Cash" : "Bank",
     contributionStatus: "awaiting",
     securityDepositStatus: circle.mode === "protected" ? "due" : undefined,
+    requiredDepositAmount: circle.mode === "protected"
+      ? requiredDepositAmount(circle.members.length + 1, circle.targetMembers, circle.contribution)
+      : undefined,
+    securityDepositRemaining: 0,
+    missedPayments: 0,
+    arrearsStatus: "clear",
   };
   member.accountId = account.id;
   member.securityDepositStatus ??= circle.mode === "protected" ? "due" : undefined;
   if (!openMember) circle.members.push(member);
-  if (circle.members.length >= circle.targetMembers) circle.status = "active";
+  refreshCircleActivation(circle);
   const now = new Date().toISOString();
   getSandboxStore().activities.unshift({ id: `act_${randomUUID()}`, accountId, title: `Joined ${circle.name}`, detail: `${circle.mode === "tracker" ? "Tracker" : "Protected"} circle · Rules accepted`, category: "circle", occurredAt: now });
   return { circle, member, alreadyJoined: false };
@@ -691,9 +1094,13 @@ export function joinDiscoverableCircle(circleId: string, accountId: string) {
     paymentRail: "Wallet",
     contributionStatus: "awaiting",
     securityDepositStatus: "due",
+    requiredDepositAmount: requiredDepositAmount(circle.members.length + 1, circle.targetMembers, circle.contribution),
+    securityDepositRemaining: 0,
+    missedPayments: 0,
+    arrearsStatus: "clear",
   };
   circle.members.push(member);
-  if (circle.members.length >= circle.targetMembers) circle.status = "active";
+  refreshCircleActivation(circle);
   const now = new Date().toISOString();
   const store = getSandboxStore();
   store.activities.unshift({ id: `act_${randomUUID()}`, accountId, title: `Joined ${circle.name}`, detail: `${circle.goal} · Goal-matched circle`, category: "circle", occurredAt: now });
@@ -709,15 +1116,167 @@ export function fundSandboxSecurityDeposit(input: { accountId: string; circleId:
   const member = circle.members.find((item) => item.accountId === input.accountId);
   if (!member) return { error: "You are not a member of this circle", status: 403 } as const;
   if (member.securityDepositStatus === "funded") return { error: "Your security deposit is already funded", status: 409 } as const;
-  const key = walletBalanceKey(input.accountId, circle.currency);
-  const balance = store.walletBalances.get(key) ?? 0;
-  if (balance < circle.contribution) return { error: `Add ${formatMoney(circle.contribution - balance, circle.currency, 2)} more to fund the refundable security deposit`, status: 409 } as const;
-  store.walletBalances.set(key, roundedMoney(balance - circle.contribution));
+  const depositAmount = member.requiredDepositAmount ?? requiredDepositAmount(
+    member.payoutPosition,
+    circle.targetMembers,
+    circle.contribution,
+  );
+  const balance = syncWalletProjection(input.accountId, circle.currency);
+  if (balance < depositAmount) return { error: `Add ${formatMoney(depositAmount - balance, circle.currency, 2)} more to fund the position-sensitive security deposit`, status: 409 } as const;
+  postSandboxLedger({
+    transactionType: "security_deposit_funded",
+    idempotencyKey: `circle:${circle.id}:member:${member.id}:security-deposit:${member.missedPayments ?? 0}`,
+    correlationId: circle.id,
+    metadata: { accountId: input.accountId, circleId: circle.id },
+    postings: [
+      { account: userAvailableAccount(input.accountId, circle.currency), direction: "debit", amountMinor: toMinor(depositAmount) },
+      { account: userDepositAccount(input.accountId, circle.id, circle.currency), direction: "credit", amountMinor: toMinor(depositAmount) },
+    ],
+  });
+  syncWalletProjection(input.accountId, circle.currency);
   member.securityDepositStatus = "funded";
+  member.requiredDepositAmount = depositAmount;
+  member.securityDepositRemaining = depositAmount;
+  refreshCircleActivation(circle);
   const createdAt = new Date().toISOString();
-  store.activities.unshift({ id: `act_${randomUUID()}`, accountId: input.accountId, title: "Security deposit funded", detail: `${circle.name} · Refundable if unused`, amount: formatMoney(circle.contribution, circle.currency, 2), category: "circle", occurredAt: createdAt });
-  store.notifications.unshift({ id: `note_${randomUUID()}`, accountId: input.accountId, title: "Security deposit protected", detail: `${formatMoney(circle.contribution, circle.currency, 2)} is held separately for ${circle.name}.`, kind: "success", read: false, createdAt });
+  store.activities.unshift({ id: `act_${randomUUID()}`, accountId: input.accountId, title: "Security deposit funded", detail: `${circle.name} · Position ${member.payoutPosition} · Refundable if unused`, amount: formatMoney(depositAmount, circle.currency, 2), category: "circle", occurredAt: createdAt });
+  store.notifications.unshift({ id: `note_${randomUUID()}`, accountId: input.accountId, title: "Security deposit protected", detail: `${formatMoney(depositAmount, circle.currency, 2)} is held separately for ${circle.name}.`, kind: "success", read: false, createdAt });
   return { balances: getWalletBalances(input.accountId), securityDepositStatus: member.securityDepositStatus, createdAt };
+}
+
+export function reserveSandboxProtectionCoverage(input: {
+  accountId: string;
+  circleId: string;
+  guarantorName: string;
+  coverageLimit?: number;
+}) {
+  const circle = getSandboxCircle(input.circleId);
+  if (!circle) return { error: "Circle not found", status: 404 } as const;
+  if (circle.organizerAccountId !== input.accountId) {
+    return { error: "Only the organizer can request sandbox reserve coverage", status: 403 } as const;
+  }
+  if (circle.mode !== "protected" || circle.completedRounds.length > 0 || circle.status === "completed") {
+    return { error: "Protection coverage must be reserved before the first round begins", status: 409 } as const;
+  }
+  const guarantorName = input.guarantorName.trim();
+  if (guarantorName.length < 3 || guarantorName.length > 100) {
+    return { error: "Enter the named protection provider", status: 400 } as const;
+  }
+  const requiredCoverage = roundedMoney(circle.contribution * circle.targetMembers);
+  const coverageLimit = roundedMoney(input.coverageLimit ?? requiredCoverage);
+  if (coverageLimit < requiredCoverage) {
+    return {
+      error: `Reserve at least ${formatMoney(requiredCoverage, circle.currency, 2)} before activation`,
+      status: 409,
+    } as const;
+  }
+
+  ensureProtectionCapital(circle, coverageLimit);
+  circle.protectionPolicy = {
+    type: "reserve_backed",
+    label: "Payout Guaranteed",
+    payoutGuaranteed: true,
+    depositRounds: 3,
+    earlySlotRule: "underwritten",
+    gracePeriodDays: 3,
+    retryScheduleDays: [1, 3],
+    guarantorName,
+    requiredCoverage,
+    coverageLimit,
+    coverageRemaining: coverageLimit,
+    coverageStatus: "reserved",
+  };
+  refreshCircleActivation(circle);
+  return { circle, protectionPolicy: circle.protectionPolicy, status: 200 } as const;
+}
+
+export function coverMissedSandboxContribution(input: { circleId: string; memberId: string }) {
+  const circle = getSandboxCircle(input.circleId);
+  if (!circle) return { error: "Circle not found", status: 404 } as const;
+  if (circle.mode !== "protected" || circle.status === "completed") {
+    return { error: "This circle cannot process payout protection", status: 409 } as const;
+  }
+  const member = circle.members.find((item) => item.id === input.memberId);
+  if (!member) return { error: "Member not found", status: 404 } as const;
+
+  const existingClaim = circle.protectionClaims.find(
+    (claim) => claim.memberId === member.id && claim.round === circle.currentRound,
+  );
+  if (existingClaim) return { circle, claim: existingClaim, idempotentReplay: true, status: 200 } as const;
+  if (member.contributionStatus === "verified") {
+    return { error: "This contribution is already covered", status: 409 } as const;
+  }
+
+  const now = new Date().toISOString();
+  member.missedPayments = (member.missedPayments ?? 0) + 1;
+
+  if (member.securityDepositStatus === "funded" && (member.securityDepositRemaining ?? 0) >= circle.contribution) {
+    if (!member.accountId) return { error: "Funded member account is missing", status: 409 } as const;
+    postSandboxLedger({
+      transactionType: "security_deposit_claimed",
+      idempotencyKey: `circle:${circle.id}:round:${circle.currentRound}:member:${member.id}:deposit-claim`,
+      correlationId: `${circle.id}:${circle.currentRound}`,
+      metadata: { circleId: circle.id, memberId: member.id, round: circle.currentRound },
+      postings: [
+        { account: userDepositAccount(member.accountId, circle.id, circle.currency), direction: "debit", amountMinor: toMinor(circle.contribution) },
+        { account: roundPotAccount(circle.id, circle.currentRound, circle.currency), direction: "credit", amountMinor: toMinor(circle.contribution) },
+      ],
+    });
+    member.securityDepositRemaining = roundedMoney((member.securityDepositRemaining ?? 0) - circle.contribution);
+    member.securityDepositStatus = member.securityDepositRemaining > 0 ? "funded" : "used";
+    member.arrearsStatus = "deposit_used";
+    member.contributionStatus = "verified";
+    circle.protectionPolicy.coverageRemaining = roundedMoney(
+      Math.max(0, circle.protectionPolicy.coverageRemaining - circle.contribution),
+    );
+    const roundResult = advanceProtectedCircleIfReady(circle);
+    return { circle, source: "member_deposit" as const, roundResult, idempotentReplay: false, status: 200 } as const;
+  }
+
+  if (
+    circle.protectionPolicy.type === "reserve_backed"
+    && circle.protectionPolicy.coverageStatus === "reserved"
+    && circle.protectionPolicy.coverageRemaining >= circle.contribution
+  ) {
+    const claim: ProtectionClaim = {
+      id: `protection_claim_${randomUUID()}`,
+      memberId: member.id,
+      round: circle.currentRound,
+      amount: circle.contribution,
+      status: "recovery_due",
+      createdAt: now,
+    };
+    circle.protectionClaims.push(claim);
+    ensureProtectionCapital(circle, circle.protectionPolicy.coverageLimit);
+    postSandboxLedger({
+      transactionType: "protection_claim_paid",
+      idempotencyKey: `protection:${circle.id}:${circle.currentRound}:${member.id}`,
+      correlationId: `${circle.id}:${circle.currentRound}`,
+      metadata: { circleId: circle.id, memberId: member.id, claimId: claim.id },
+      postings: [
+        { account: protectionCapitalAccount(circle.id, circle.currency), direction: "debit", amountMinor: toMinor(circle.contribution) },
+        { account: roundPotAccount(circle.id, circle.currentRound, circle.currency), direction: "credit", amountMinor: toMinor(circle.contribution) },
+      ],
+    });
+    circle.protectionPolicy.coverageRemaining = roundedMoney(
+      circle.protectionPolicy.coverageRemaining - circle.contribution,
+    );
+    if (circle.protectionPolicy.coverageRemaining === 0) circle.protectionPolicy.coverageStatus = "exhausted";
+    member.arrearsStatus = "recovery_due";
+    member.contributionStatus = "verified";
+    circle.status = "active";
+    const roundResult = advanceProtectedCircleIfReady(circle);
+    return { circle, claim, source: "protection_reserve" as const, roundResult, idempotentReplay: false, status: 200 } as const;
+  }
+
+  member.contributionStatus = "late";
+  member.arrearsStatus = "recovery_due";
+  circle.status = "paused";
+  return {
+    circle,
+    error: "Available protection is exhausted. The circle is paused before an underfunded payout.",
+    status: 409,
+  } as const;
 }
 
 export function recordPayoutPreference(input: {
@@ -840,6 +1399,28 @@ export function settleSandboxContribution(input: { providerEventId: string; paym
   const circle = getSandboxCircle(input.circleId);
   const member = circle?.members.find((item) => item.accountId === input.accountId);
   if (circle?.mode === "protected" && member) {
+    postSandboxLedger({
+      transactionType: "provider_circle_contribution",
+      idempotencyKey: `provider:sandbox:event:${input.providerEventId}`,
+      externalReference: input.providerEventId,
+      correlationId: `${circle.id}:${circle.currentRound}`,
+      metadata: { settlementId: record.id, circleId: circle.id, memberId: member.id },
+      postings: [
+        {
+          account: ledgerAccount({
+            id: `asset:provider:sandbox-clearing:${circle.currency}`,
+            ownerType: "provider",
+            ownerId: "sandbox",
+            accountType: "asset",
+            purpose: "clearing",
+            currency: circle.currency,
+          }),
+          direction: "debit",
+          amountMinor: toMinor(input.amount),
+        },
+        { account: roundPotAccount(circle.id, circle.currentRound, circle.currency), direction: "credit", amountMinor: toMinor(input.amount) },
+      ],
+    });
     member.contributionStatus = "verified";
     member.reportedAt = createdAt;
     member.confirmedAt = createdAt;
@@ -850,14 +1431,8 @@ export function settleSandboxContribution(input: { providerEventId: string; paym
   return { record, idempotentReplay: false };
 }
 
-function creditWallet(accountId: string, currency: SupportedCurrency, amount: number) {
-  const store = getSandboxStore();
-  const key = walletBalanceKey(accountId, currency);
-  store.walletBalances.set(key, roundedMoney((store.walletBalances.get(key) ?? 0) + amount));
-}
-
 export function advanceProtectedCircleIfReady(circle: SandboxCircle) {
-  if (circle.mode !== "protected" || circle.status === "completed") return { advanced: false } as const;
+  if (circle.mode !== "protected" || circle.status === "paused" || circle.status === "completed") return { advanced: false } as const;
   if (circle.members.length < circle.targetMembers) return { advanced: false } as const;
   if (!circle.members.every((member) => member.contributionStatus === "verified")) return { advanced: false } as const;
 
@@ -865,8 +1440,28 @@ export function advanceProtectedCircleIfReady(circle: SandboxCircle) {
   const now = new Date().toISOString();
   const round = circle.currentRound;
   const recipient = circle.members.find((member) => member.payoutPosition === round);
+  const recipientAccount = recipient?.accountId
+    ? userAvailableAccount(recipient.accountId, circle.currency)
+    : ledgerAccount({
+      id: `liability:circle:${circle.id}:unclaimed-payout:${round}:${circle.currency}`,
+      ownerType: "circle",
+      ownerId: circle.id,
+      accountType: "liability",
+      purpose: `unclaimed-payout:${round}`,
+      currency: circle.currency,
+    });
+  postSandboxLedger({
+    transactionType: "circle_round_payout",
+    idempotencyKey: `circle:${circle.id}:round:${round}:payout`,
+    correlationId: `${circle.id}:${round}`,
+    metadata: { circleId: circle.id, round, recipientMemberId: recipient?.id ?? "unassigned" },
+    postings: [
+      { account: roundPotAccount(circle.id, round, circle.currency), direction: "debit", amountMinor: toMinor(circle.targetAmount) },
+      { account: recipientAccount, direction: "credit", amountMinor: toMinor(circle.targetAmount) },
+    ],
+  });
   if (recipient?.accountId) {
-    creditWallet(recipient.accountId, circle.currency, circle.targetAmount);
+    syncWalletProjection(recipient.accountId, circle.currency);
     store.activities.unshift({
       id: `act_${randomUUID()}`,
       accountId: recipient.accountId,
@@ -902,27 +1497,53 @@ export function advanceProtectedCircleIfReady(circle: SandboxCircle) {
 
   circle.status = "completed";
   circle.completedAt = now;
+  if (circle.protectionPolicy.type === "reserve_backed" && circle.protectionPolicy.coverageStatus === "reserved") {
+    circle.protectionPolicy.coverageStatus = "released";
+  }
   const finalMember = circle.members.find((member) => member.payoutPosition === circle.targetMembers);
   const completionReward = roundedMoney(circle.targetAmount * 0.02);
   circle.completionReward = completionReward;
 
   for (const member of circle.members) {
-    if (!member.accountId || member.securityDepositStatus !== "funded") continue;
-    creditWallet(member.accountId, circle.currency, circle.contribution);
+    const refundableDeposit = member.securityDepositRemaining ?? 0;
+    if (!member.accountId || member.securityDepositStatus !== "funded" || refundableDeposit <= 0) continue;
+    postSandboxLedger({
+      transactionType: "security_deposit_refunded",
+      idempotencyKey: `circle:${circle.id}:member:${member.id}:security-deposit-refund`,
+      correlationId: circle.id,
+      metadata: { circleId: circle.id, memberId: member.id },
+      postings: [
+        { account: userDepositAccount(member.accountId, circle.id, circle.currency), direction: "debit", amountMinor: toMinor(refundableDeposit) },
+        { account: userAvailableAccount(member.accountId, circle.currency), direction: "credit", amountMinor: toMinor(refundableDeposit) },
+      ],
+    });
+    syncWalletProjection(member.accountId, circle.currency);
     member.securityDepositStatus = "refunded";
+    member.securityDepositRemaining = 0;
     store.activities.unshift({
       id: `act_${randomUUID()}`,
       accountId: member.accountId,
       title: "Security deposit returned",
       detail: `${circle.name} completed with no claim against your deposit.`,
-      amount: formatMoney(circle.contribution, circle.currency, 2),
+      amount: formatMoney(refundableDeposit, circle.currency, 2),
       category: "account",
       occurredAt: now,
     });
   }
 
   if (finalMember?.accountId) {
-    creditWallet(finalMember.accountId, circle.currency, completionReward);
+    ensureRewardBudget(circle, completionReward);
+    postSandboxLedger({
+      transactionType: "completion_reward",
+      idempotencyKey: `reward:${circle.id}:completion`,
+      correlationId: circle.id,
+      metadata: { circleId: circle.id, memberId: finalMember.id },
+      postings: [
+        { account: rewardBudgetAccount(circle.id, circle.currency), direction: "debit", amountMinor: toMinor(completionReward) },
+        { account: userAvailableAccount(finalMember.accountId, circle.currency), direction: "credit", amountMinor: toMinor(completionReward) },
+      ],
+    });
+    syncWalletProjection(finalMember.accountId, circle.currency);
     store.activities.unshift({
       id: `act_${randomUUID()}`,
       accountId: finalMember.accountId,

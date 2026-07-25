@@ -13,9 +13,10 @@ type WalletCircle = {
   name: string;
   contribution: number;
   currency: SupportedCurrency;
-  status: "forming" | "active" | "completed";
+  status: "forming" | "active" | "paused" | "completed";
   contributionStatus: string;
   securityDepositStatus: "due" | "funded" | "refunded" | "used";
+  requiredDepositAmount: number;
 };
 
 const methods: Array<{ id: FundingMethod; icon: string; title: string; description: string }> = [
@@ -34,8 +35,8 @@ const sendMethods: Array<{ id: SendMethod; title: string }> = [
 const emptyBalances: Record<SupportedCurrency, number> = { GBP: 0, NGN: 0, USD: 0, EUR: 0 };
 
 export function WalletFundingOptions({ circles }: { circles: WalletCircle[] }) {
-  const payableCircles = useMemo(() => circles.filter((circle) => circle.status !== "completed" && circle.contributionStatus !== "verified"), [circles]);
-  const depositCircles = useMemo(() => circles.filter((circle) => circle.securityDepositStatus === "due"), [circles]);
+  const payableCircles = useMemo(() => circles.filter((circle) => circle.status === "active" && circle.contributionStatus !== "verified"), [circles]);
+  const depositCircles = useMemo(() => circles.filter((circle) => ["due", "used"].includes(circle.securityDepositStatus)), [circles]);
   const [balances, setBalances] = useState(emptyBalances);
   const [currency, setCurrency] = useState<SupportedCurrency>(payableCircles[0]?.currency ?? "GBP");
   const [method, setMethod] = useState<FundingMethod>("debit_card");
@@ -141,7 +142,7 @@ export function WalletFundingOptions({ circles }: { circles: WalletCircle[] }) {
       const body = await response.json();
       if (!response.ok) throw new Error(body.error ?? "Could not fund the security deposit");
       setBalances(body.balances);
-      setNotice(`${formatMoney(circle.contribution, circle.currency, 2)} is now held separately as your refundable security deposit for ${circle.name}.`);
+      setNotice(`${formatMoney(circle.requiredDepositAmount, circle.currency, 2)} is now held separately as your position-sensitive refundable security deposit for ${circle.name}.`);
       window.setTimeout(() => window.location.reload(), 900);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not fund the security deposit");
@@ -381,13 +382,13 @@ export function WalletFundingOptions({ circles }: { circles: WalletCircle[] }) {
         <div>
           <p className="eyebrow">Before contributions begin</p>
           <h2 id="security-deposit-title">Refundable security deposit</h2>
-          <p>This is not a fee. Each Protected circle holds one contribution separately to cover one missed payment. If it is never used, it is returned when the circle finishes.</p>
+          <p>This is not a fee. Earlier payout positions hold more refundable cover because they receive value sooner; later positions hold less. Unused protection is returned when the circle finishes.</p>
         </div>
         {depositCircles.length ? <div className="security-deposit-list">{depositCircles.map((circle) => (
           <article key={circle.id}>
-            <div><b>{circle.name}</b><small>One-time deposit · returned if unused</small></div>
-            <strong>{formatMoney(circle.contribution, circle.currency, 2)}</strong>
-            <button className="button button-primary" type="button" disabled={Boolean(loading) || balances[circle.currency] < circle.contribution} onClick={() => void fundSecurityDeposit(circle)}>{balances[circle.currency] < circle.contribution ? "Add money first" : loading === "contribution" ? "Funding…" : "Fund deposit"}</button>
+            <div><b>{circle.name}</b><small>Position-sensitive deposit · returned if unused</small></div>
+            <strong>{formatMoney(circle.requiredDepositAmount, circle.currency, 2)}</strong>
+            <button className="button button-primary" type="button" disabled={Boolean(loading) || balances[circle.currency] < circle.requiredDepositAmount} onClick={() => void fundSecurityDeposit(circle)}>{balances[circle.currency] < circle.requiredDepositAmount ? "Add money first" : loading === "contribution" ? "Funding…" : "Fund deposit"}</button>
           </article>
         ))}</div> : <div className="security-deposit-complete"><span>✓</span><p><b>No security deposits due</b><small>Your current Protected-circle deposits are funded.</small></p></div>}
       </section>

@@ -6,7 +6,7 @@
     "dev": "vinext dev",
     "build": "vinext build",
     "start": "vinext start",
-    "test": "pnpm build && tsx --test tests/protected-circle-lifecycle.test.ts tests/rendered-html.test.mjs",
+    "test": "pnpm build && tsx --test tests/ledger.test.ts tests/protected-circle-lifecycle.test.ts tests/payout-protection.test.ts tests/reputation.test.ts tests/rendered-html.test.mjs",
     "lint": "eslint .",
     "check": "tsc --noEmit && eslint .",
     "db:generate": "drizzle-kit generate"

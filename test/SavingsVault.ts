@@ -13,7 +13,7 @@ describe("SavingsVault", function () {
     const [coordinator, alice, bob, carol, outsider] = await ethers.getSigners();
 
     const token: any = await ethers.deployContract("MockUSDC");
-    const factory: any = await ethers.deployContract("SavingsCircleFactory");
+    const factory: any = await ethers.deployContract("SavingsCircleFactory", [ethers.ZeroAddress, 0]);
     const vault: any = await ethers.deployContract("SavingsVault", [
       token.target,
       factory.target,
@@ -84,7 +84,7 @@ describe("SavingsVault", function () {
   it("rejects a vault from another factory or for another token", async function () {
     const { coordinator, alice, bob, token, factory, vault } = await deployVaultFixture();
     const otherToken: any = await ethers.deployContract("MockUSDC");
-    const otherFactory: any = await ethers.deployContract("SavingsCircleFactory");
+    const otherFactory: any = await ethers.deployContract("SavingsCircleFactory", [ethers.ZeroAddress, 0]);
     const wrongFactoryVault: any = await ethers.deployContract("SavingsVault", [
       token.target,
       otherFactory.target,
@@ -114,9 +114,10 @@ describe("SavingsVault", function () {
     const { alice, bob, carol, token, vault } = fixture;
     const { circle } = await createVaultCircle(fixture);
 
-    for (const member of [alice, bob, carol]) {
-      await token.connect(member).approve(vault.target, 2n * CONTRIBUTION);
-      await vault.connect(member).deposit(2n * CONTRIBUTION);
+    for (const [index, member] of [alice, bob, carol].entries()) {
+      const prepaidAmount = [4n, 3n, 2n][index] * CONTRIBUTION;
+      await token.connect(member).approve(vault.target, prepaidAmount);
+      await vault.connect(member).deposit(prepaidAmount);
       await expect(circle.connect(member).fundDeposit()).to.emit(circle, "DepositFunded");
     }
 
@@ -127,14 +128,14 @@ describe("SavingsVault", function () {
     await time.increaseTo(await circle.nextRoundAt());
     await expect(circle.processRound())
       .to.emit(circle, "RoundProcessed")
-      .withArgs(0, alice.address, 3n * CONTRIBUTION, anyValue);
+      .withArgs(0, alice.address, 3n * CONTRIBUTION, 3n * CONTRIBUTION, anyValue);
 
     for (const member of [alice, bob, carol]) {
       expect(await vault.balanceOf(member.address)).to.equal(0);
       expect(await circle.missedPayments(member.address)).to.equal(0);
     }
-    expect(await token.balanceOf(alice.address)).to.equal(1_100n * USDC);
-    expect(await token.balanceOf(bob.address)).to.equal(800n * USDC);
+    expect(await token.balanceOf(alice.address)).to.equal(900n * USDC);
+    expect(await token.balanceOf(bob.address)).to.equal(700n * USDC);
     expect(await token.balanceOf(carol.address)).to.equal(800n * USDC);
   });
 
@@ -157,6 +158,6 @@ describe("SavingsVault", function () {
 
     expect(await vault.balanceOf(bob.address)).to.equal(0);
     expect(await circle.missedPayments(bob.address)).to.equal(0);
-    expect(await circle.securityDeposit(bob.address)).to.equal(CONTRIBUTION);
+    expect(await circle.securityDeposit(bob.address)).to.equal(2n * CONTRIBUTION);
   });
 });

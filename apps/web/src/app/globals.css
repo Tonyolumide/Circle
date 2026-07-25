@@ -1264,3 +1264,11 @@ input:focus, select:focus { border-color: var(--teal); box-shadow: 0 0 0 3px rgb
   .vault-form-actions .button { width: 100%; }
   .vault-refresh { margin: 5px 0 0; min-height: 38px; }
 }
+.reputation-card{background:#fff;border:1px solid var(--line);border-radius:24px;padding:28px;display:grid;gap:20px;box-shadow:var(--shadow)}
+.reputation-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:24px}.reputation-heading h2{margin:.25rem 0 0}
+.prompt-rating{display:flex;gap:3px;font-size:1.4rem;color:#d5d8d4}.prompt-rating .earned{color:#f0a51a}
+.reputation-provenance{margin:0;color:var(--muted)}
+.reputation-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.reputation-metrics div{background:var(--surface);border-radius:14px;padding:16px;display:grid;gap:7px}.reputation-metrics span,.recovery-status span{color:var(--muted);font-size:.86rem}.reputation-metrics b{font-size:1.05rem}
+.recovery-status{border:1px solid #b9dcc9;background:#effaf4;border-radius:14px;padding:15px;display:grid;gap:4px}.recovery-status.attention{border-color:#ecc9a1;background:#fff7ed}
+.eligibility-list{display:flex;flex-wrap:wrap;gap:10px 18px;border-top:1px solid var(--line);padding-top:18px}.eligibility-list b{width:100%}.eligibility-list span{font-size:.9rem}
+@media(max-width:760px){.reputation-heading{display:grid}.reputation-metrics{grid-template-columns:1fr}.eligibility-list{display:grid}}

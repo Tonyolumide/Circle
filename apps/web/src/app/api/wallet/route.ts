@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getDemoAccount } from "@/lib/demo-session";
 import { supportedCurrencies, type SupportedCurrency } from "@/lib/currency";
-import { addSandboxWalletFunds, getWalletBalances } from "@/lib/sandbox-store";
+import { addSandboxWalletFunds, getLedgerBalanceSummaries, getWalletBalances } from "@/lib/sandbox-store";
 
 const fundingMethods = ["bank_transfer", "debit_card", "mobile_money", "crypto"] as const;
 type FundingMethod = (typeof fundingMethods)[number];
@@ -9,7 +9,11 @@ type FundingMethod = (typeof fundingMethods)[number];
 export async function GET() {
   const account = await getDemoAccount();
   if (!account) return NextResponse.json({ error: "Sign in required" }, { status: 401 });
-  return NextResponse.json({ balances: getWalletBalances(account.id), sandbox: true }, { headers: { "cache-control": "no-store" } });
+  return NextResponse.json({
+    balances: getWalletBalances(account.id),
+    ledgerBalances: getLedgerBalanceSummaries(account.id),
+    sandbox: true,
+  }, { headers: { "cache-control": "no-store" } });
 }
 
 export async function POST(request: Request) {
@@ -35,6 +39,7 @@ export async function POST(request: Request) {
 
   return NextResponse.json({
     ...addSandboxWalletFunds({ accountId: account.id, amount, currency, method, stablecoin, network }),
+    ledgerBalances: getLedgerBalanceSummaries(account.id),
     method,
     currency,
     stablecoin,

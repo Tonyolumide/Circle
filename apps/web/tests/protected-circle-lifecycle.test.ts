@@ -6,6 +6,7 @@ import {
   createSandboxAccount,
   createSandboxCircle,
   fundSandboxSecurityDeposit,
+  getSandboxLedger,
   getWalletBalances,
   joinSandboxCircle,
   recordPayoutPreference,
@@ -82,6 +83,21 @@ test("a protected circle pays each round, refunds deposits, and rewards the fina
     assert.ok(circle.members.every((member) => member.securityDepositStatus === "refunded"));
     assert.equal(getWalletBalances(first.id).NGN, 500);
     assert.equal(getWalletBalances(second.id).NGN, 504);
+    const ledger = getSandboxLedger();
+    const transactionTypes = [...ledger.transactions.values()].map((transaction) => transaction.transactionType);
+    assert.ok(transactionTypes.includes("security_deposit_funded"));
+    assert.ok(transactionTypes.includes("circle_contribution"));
+    assert.ok(transactionTypes.includes("circle_round_payout"));
+    assert.ok(transactionTypes.includes("security_deposit_refunded"));
+    assert.ok(transactionTypes.includes("completion_reward"));
+    for (const transaction of ledger.transactions.values()) {
+      const postings = ledger.postings.filter((posting) => posting.transactionId === transaction.id);
+      for (const currency of new Set(postings.map((posting) => posting.currency))) {
+        const debit = postings.filter((posting) => posting.currency === currency && posting.direction === "debit").reduce((sum, posting) => sum + posting.amountMinor, BigInt(0));
+        const credit = postings.filter((posting) => posting.currency === currency && posting.direction === "credit").reduce((sum, posting) => sum + posting.amountMinor, BigInt(0));
+        assert.equal(debit, credit);
+      }
+    }
   } finally {
     restoreSandboxStore(baseline);
   }
