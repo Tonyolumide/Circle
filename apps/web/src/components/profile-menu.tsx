@@ -77,6 +77,10 @@ export function ProfileMenu({ email, initials, name }: ProfileMenuProps) {
             Profile and settings
             <span aria-hidden="true">→</span>
           </Link>
+          <Link className="profile-menu-link" href="/profile" onClick={() => setOpen(false)}>
+            Savings reputation
+            <span aria-hidden="true">→</span>
+          </Link>
           <button
             className="profile-menu-signout"
             type="button"

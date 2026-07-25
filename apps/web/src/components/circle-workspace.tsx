@@ -95,18 +95,20 @@ export function CircleWorkspace({ initialCircle, role, accountId }: { initialCir
   return (
     <>
       {circle.status === "completed" ? <section className="circle-enrollment-status"><span aria-hidden="true">✓</span><div><b>This circle is complete</b><p>All payouts are finished. Unused security deposits were returned automatically, and the last payout position received the {formatMoney(circle.completionReward ?? 0, circle.currency, 2)} completion reward.</p></div></section> : null}
+      {circle.status === "paused" ? <section className="circle-enrollment-status"><span aria-hidden="true">!</span><div><b>This circle is paused before payout</b><p>Available member protection is exhausted. No underfunded payout was sent. The recovery case must be resolved before the rotation can continue.</p></div></section> : null}
       {!circleFull ? <section className="circle-enrollment-status"><span aria-hidden="true">◎</span><div><b>{circle.targetMembers - circle.members.length} more {circle.targetMembers - circle.members.length === 1 ? "person" : "people"} needed</b><p>This circle starts when all {circle.targetMembers} places are filled. No contribution is due yet, and entry closes automatically when the group is complete.</p></div></section> : null}
       <section className={`circle-mode-banner ${circle.mode}`}>
         <div><span>{circle.mode === "tracker" ? "Legacy tracker" : "Protected circle"}</span><h2>{circle.mode === "tracker" ? "Payments happen outside The Circle." : "Payments are verified through settlement."}</h2><p>{circle.mode === "tracker" ? "This older record remains available, but new Tracker circles can no longer be created. Reported and confirmed entries do not prove that money moved." : "Only provider settlement can mark a contribution verified. No organizer can manually create that status."}</p></div>
         <aside><small>Your role</small><b>{role === "organizer" ? "Organizer" : "Member"}</b><p>{role === "organizer" ? "Manage records, reminders, and invitations." : "See rules, report or pay, and follow every status."}</p></aside>
       </section>
 
-      <CircleModeGuide mode={circle.mode} compact />
+      <CircleModeGuide mode={circle.mode} policy={circle.protectionPolicy} currency={circle.currency} compact />
 
       <section className="metric-grid batch4-metrics">
         <article><span>Round progress</span><strong>{settledCount} of {circle.members.length}</strong><small>{circle.mode === "tracker" ? "Confirmed off-platform" : "Provider verified"}</small></article>
         <article><span>Group pot</span><strong>{formatMoney(pot, circle.currency)}</strong><small>{formatMoney(circle.contribution, circle.currency)} per member</small></article>
         <article><span>Your payout estimate</span><strong>{currentMember ? formatEstimatedPayoutDate(circle, currentMember.payoutPosition) : "—"}</strong><small>{currentMember ? `Position ${currentMember.payoutPosition} · ${circle.status === "completed" ? "Paid" : "Estimate, not a guarantee"}` : "No position assigned"}</small></article>
+        <article><span>Payout protection</span><strong>{circle.protectionPolicy.label}</strong><small>{circle.protectionPolicy.payoutGuaranteed ? `${formatMoney(circle.protectionPolicy.coverageRemaining, circle.currency)} reserve remaining` : "Member deposits only · not guaranteed"}</small></article>
       </section>
 
       <nav className="workspace-tabs" aria-label="Circle workspace sections">
@@ -127,7 +129,11 @@ export function CircleWorkspace({ initialCircle, role, accountId }: { initialCir
             {circle.members.map((member) => {
               const canReport = circle.mode === "tracker" && member.accountId === accountId && ["awaiting", "late"].includes(member.contributionStatus);
               const canConfirm = circle.mode === "tracker" && role === "organizer" && member.contributionStatus === "reported";
-              return <div className="contribution-table-row" role="row" key={member.id}><span className="matrix-member" role="cell"><i>{member.initials}</i><span><b>{member.name}{member.accountId === accountId ? " · You" : ""}</b><small>Position {member.payoutPosition}{member.role === "organizer" ? " · Organizer" : ""}</small></span></span><span role="cell">{member.paymentRail}</span><span role="cell"><em className={`trust-status status-${member.contributionStatus}`}>{contributionLabels[member.contributionStatus]}</em></span><span className="matrix-action" role="cell">{canReport ? <button type="button" disabled={loadingMember === member.id} onClick={() => updateContribution(member.id, "report")}>Report payment</button> : canConfirm ? <button type="button" disabled={loadingMember === member.id} onClick={() => updateContribution(member.id, "confirm")}>Confirm receipt</button> : <small>{member.contributionStatus === "verified" ? "Automatic" : "No action"}</small>}</span></div>;
+              const observedRounds = circle.completedRounds.length;
+              const promptness = observedRounds >= 3
+                ? Math.max(1, Math.min(5, Math.round(((observedRounds - (member.missedPayments ?? 0)) / observedRounds) * 5)))
+                : null;
+              return <div className="contribution-table-row" role="row" key={member.id}><span className="matrix-member" role="cell"><i>{member.initials}</i><span><b>{member.name}{member.accountId === accountId ? " · You" : ""}</b><small>Position {member.payoutPosition}{member.role === "organizer" ? " · Organizer" : ""} · {promptness ? `${"★".repeat(promptness)}${"☆".repeat(5 - promptness)} promptness` : "Building promptness history"}</small></span></span><span role="cell">{member.paymentRail}</span><span role="cell"><em className={`trust-status status-${member.contributionStatus}`}>{contributionLabels[member.contributionStatus]}</em></span><span className="matrix-action" role="cell">{canReport ? <button type="button" disabled={loadingMember === member.id} onClick={() => updateContribution(member.id, "report")}>Report payment</button> : canConfirm ? <button type="button" disabled={loadingMember === member.id} onClick={() => updateContribution(member.id, "confirm")}>Confirm receipt</button> : <small>{member.contributionStatus === "verified" ? "Automatic" : "No action"}</small>}</span></div>;
             })}
           </div>
           {role === "organizer" ? <aside className="reminder-console"><div><p className="eyebrow">Friendly reminders</p><h3>Reduce chasing without shaming anyone.</h3><p>Scheduled for seven days before, two days before, and the due date. Only members still awaiting payment are contacted.</p></div><button className="button button-secondary" type="button" disabled={reminderLoading} onClick={sendReminders}>{reminderLoading ? "Queuing…" : "Send reminder preview"}</button></aside> : null}

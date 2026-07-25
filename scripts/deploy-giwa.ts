@@ -12,12 +12,18 @@ async function main() {
     ? ethers.getAddress(process.env.GIWA_RELAYER_ADDRESS)
     : deployer.address;
 
+  const treasuryAddress = process.env.GIWA_TREASURY_ADDRESS
+    ? ethers.getAddress(process.env.GIWA_TREASURY_ADDRESS)
+    : deployer.address;
+  const maxFeeBps = process.env.GIWA_PROTOCOL_MAX_FEE_BPS ? Number(process.env.GIWA_PROTOCOL_MAX_FEE_BPS) : 100; // 1% default, first slot
+
   console.log(`Deploying GIWA Sepolia test contracts from ${deployer.address}`);
   console.log(`Authorizing contribution relayer ${relayerAddress}`);
+  console.log(`Protocol fee: ${maxFeeBps / 100}% at the first payout slot, declining to 0% at the last, to treasury ${treasuryAddress}`);
 
   const token = await ethers.deployContract("MockUSDC");
   await token.waitForDeployment();
-  const factory = await ethers.deployContract("SavingsCircleFactory");
+  const factory = await ethers.deployContract("SavingsCircleFactory", [treasuryAddress, maxFeeBps]);
   await factory.waitForDeployment();
   const vault = await ethers.deployContract("SavingsVault", [token.target, factory.target]);
   await vault.waitForDeployment();

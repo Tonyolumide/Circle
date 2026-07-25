@@ -20,6 +20,7 @@ export default async function WalletPage() {
         status: circle.status,
         contributionStatus: circle.members.find((member) => member.accountId === account.id)?.contributionStatus ?? "awaiting",
         securityDepositStatus: circle.members.find((member) => member.accountId === account.id)?.securityDepositStatus ?? "due",
+        requiredDepositAmount: circle.members.find((member) => member.accountId === account.id)?.requiredDepositAmount ?? circle.contribution,
       }))
     : [];
   return (
