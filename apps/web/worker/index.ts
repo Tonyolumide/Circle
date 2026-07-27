@@ -17,6 +17,9 @@ interface Fetcher {
 interface Env {
   ASSETS: Fetcher;
   DB?: CircleD1Database;
+  DATABASE_URL?: string;
+  POSTGRES_CUTOVER_MODE?: "off" | "shadow" | "authoritative";
+  HYPERDRIVE?: { connectionString: string };
   IMAGES: {
     input(stream: ReadableStream): {
       transform(options: Record<string, unknown>): {
@@ -51,9 +54,14 @@ const worker = {
       }, allowedWidths);
     }
 
-    await hydrateDurableSandbox(env.DB);
+    const persistence = {
+      db: env.DB,
+      postgresConnectionString: env.HYPERDRIVE?.connectionString ?? env.DATABASE_URL,
+      postgresMode: env.POSTGRES_CUTOVER_MODE,
+    };
+    await hydrateDurableSandbox(persistence);
     const response = await handler.fetch(request, env, ctx);
-    if (mutatingMethods.has(request.method)) await persistDurableSandbox(env.DB);
+    if (mutatingMethods.has(request.method)) await persistDurableSandbox(persistence);
     return response;
   },
 };

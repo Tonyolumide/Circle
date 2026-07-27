@@ -4,6 +4,14 @@ import {
   snapshotSandboxStore,
   type SandboxStoreSnapshot,
 } from "@/lib/sandbox-store";
+import {
+  loadPostgresCheckpoint,
+  parsePostgresCutoverMode,
+  persistPostgresCheckpoint,
+  recordPersistenceReconciliation,
+  withPostgresClient,
+  type PostgresCutoverMode,
+} from "@/lib/persistence/postgres";
 
 type D1ResultRow = { payload?: string };
 
@@ -26,9 +34,32 @@ const createStateTable = `
   )
 `;
 
-export async function hydrateDurableSandbox(db?: CircleD1Database) {
+export type DurablePersistenceOptions = {
+  db?: CircleD1Database;
+  postgresConnectionString?: string;
+  postgresMode?: PostgresCutoverMode | string;
+};
+
+export async function hydrateDurableSandbox(options?: DurablePersistenceOptions | CircleD1Database) {
+  const normalized = isD1Database(options) ? { db: options } : options ?? {};
+  const { db, postgresConnectionString } = normalized;
+  const postgresMode = parsePostgresCutoverMode(normalized.postgresMode);
+
+  if (postgresMode === "authoritative") {
+    if (!postgresConnectionString) throw new Error("PostgreSQL authoritative mode requires a connection string");
+    const checkpoint = await withPostgresClient(postgresConnectionString, loadPostgresCheckpoint);
+    if (checkpoint) {
+      restoreSandboxStore(checkpoint.snapshot);
+      return;
+    }
+  }
+
   if (!db) {
     getSandboxStore();
+    if (postgresMode === "authoritative" && postgresConnectionString) {
+      await withPostgresClient(postgresConnectionString, (client) =>
+        persistPostgresCheckpoint(client, snapshotSandboxStore(), "authoritative"));
+    }
     return;
   }
 
@@ -39,17 +70,50 @@ export async function hydrateDurableSandbox(db?: CircleD1Database) {
     return;
   }
 
-  await persistDurableSandbox(db);
+  await persistDurableSandbox({ db, postgresConnectionString, postgresMode });
 }
 
-export async function persistDurableSandbox(db?: CircleD1Database) {
-  if (!db) return;
-  const payload = JSON.stringify(snapshotSandboxStore());
-  await db.prepare(`
-    INSERT INTO sandbox_state (id, payload, updated_at)
-    VALUES (1, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      payload = excluded.payload,
-      updated_at = excluded.updated_at
-  `).bind(payload, new Date().toISOString()).run();
+export async function persistDurableSandbox(options?: DurablePersistenceOptions | CircleD1Database) {
+  const normalized = isD1Database(options) ? { db: options } : options ?? {};
+  const { db, postgresConnectionString } = normalized;
+  const postgresMode = parsePostgresCutoverMode(normalized.postgresMode);
+  const snapshot = snapshotSandboxStore();
+  const payload = JSON.stringify(snapshot);
+
+  if (db && postgresMode !== "authoritative") {
+    await db.prepare(`
+      INSERT INTO sandbox_state (id, payload, updated_at)
+      VALUES (1, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        payload = excluded.payload,
+        updated_at = excluded.updated_at
+    `).bind(payload, new Date().toISOString()).run();
+  }
+
+  if (postgresMode === "off") return;
+  if (!postgresConnectionString) {
+    if (postgresMode === "authoritative") throw new Error("PostgreSQL authoritative mode requires a connection string");
+    console.error("PostgreSQL shadow write skipped: no connection string");
+    return;
+  }
+
+  try {
+    await withPostgresClient(postgresConnectionString, async (client) => {
+      const saved = await persistPostgresCheckpoint(client, snapshot, postgresMode);
+      if (postgresMode === "shadow") {
+        await recordPersistenceReconciliation(client, {
+          d1Payload: payload,
+          postgresChecksum: saved.checksum,
+          status: "matched",
+        });
+      }
+    });
+  } catch (error) {
+    if (postgresMode === "authoritative") throw error;
+    console.error("PostgreSQL shadow persistence failed", error);
+  }
+}
+
+function isD1Database(value?: DurablePersistenceOptions | CircleD1Database): value is CircleD1Database {
+  return Boolean(value && "prepare" in value && typeof value.prepare === "function");
 }

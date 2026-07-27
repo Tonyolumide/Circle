@@ -3,7 +3,7 @@ import { defineConfig } from "vite";
 import hostingConfig from "./.openai/hosting.json";
 import { sites } from "./build/sites-vite-plugin";
 
-const placeholderDatabaseId = "00000000-0000-4000-8000-000000000000";
+const circleSandboxDatabaseId = "6cdd37d9-3bbe-47d4-ad23-7b20e3fc7386";
 const isCodexSeatbeltSandbox = process.env.CODEX_SANDBOX === "seatbelt";
 
 export default defineConfig(async () => {
@@ -25,7 +25,7 @@ export default defineConfig(async () => {
           d1_databases: [{
             binding: hostingConfig.d1,
             database_name: "the-circle-sandbox",
-            database_id: placeholderDatabaseId,
+            database_id: circleSandboxDatabaseId,
           }],
         },
       }),

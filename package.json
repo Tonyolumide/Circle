@@ -8,6 +8,7 @@
     "test": "hardhat test",
     "clean": "hardhat clean",
     "deploy:giwa": "hardhat run scripts/deploy-giwa.ts --network giwaSepolia",
+    "db:migrate:postgres": "node scripts/migrate-postgres.mjs",
     "web:dev": "pnpm --dir apps/web dev",
     "web:build": "pnpm --dir apps/web build",
     "web:check": "pnpm --dir apps/web check"
@@ -21,6 +22,7 @@
     "chai": "4.5.0",
     "ethers": "6.13.5",
     "hardhat": "2.22.17",
+    "pg": "8.16.3",
     "ts-node": "10.9.2",
     "typescript": "5.7.2"
   }

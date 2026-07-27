@@ -67,6 +67,10 @@ Refundable deposits now follow payout risk: the earliest 20% of positions fund t
 
 The production model adds controlled account recovery, recurring-payment mandates, support and incident queues, evidence-based reputation with provenance and correction rights, and event-based repeat/referral attribution. Profiles show promptness only when enough evidence exists and never present savings history as a credit score. The operating policy defines default-risk ownership, ring-fenced reserve capital, earned early-slot review, and the regulated partners required before handling real money. See `docs/batch-13-operating-core-reputation-and-growth.md`.
 
+### Batch 14: PostgreSQL cutover foundation
+
+The Worker can now run in explicit `off`, `shadow`, or `authoritative` PostgreSQL modes using a direct development connection or Cloudflare Hyperdrive. Shadow mode dual-writes versioned JSONB checkpoints and reconciliation evidence while D1 remains authoritative. Authoritative mode reads and commits PostgreSQL and fails closed instead of falling back to a second financial truth. Transaction-scoped locks, fencing versions, database-side checksums, and an idempotent outbox support a controlled projection into the normalized production tables. See `docs/batch-14-postgres-cutover.md`.
+
 ## Direct wallet protocol bridge
 
 The **Crypto wallet** payment option bypasses the fiat sandbox entirely and talks directly to a deployed `SavingsCircle` through an injected browser wallet: it reads live membership and round state, switches to GIWA Sepolia, approves one fixed cycle of token spending, calls `fundDeposit()` from the member's own wallet, and exposes permissionless `processRound()` when a round is due. No server signer or relayer participates in these calls. See `docs/wallet-protocol-bridge.md`.
@@ -90,4 +94,4 @@ Deploys `MockUSDC`, `SavingsCircleFactory` (with the fee policy from `GIWA_TREAS
 
 ## Batch docs
 
-Each batch has a corresponding doc under `docs/` with its trust boundary, state model, and production-replacement plan in detail: `batch-3-architecture.md`, `batch-4-adoption-layer.md`, `batch-5-giwa-testnet.md`, `batch-6-production-foundation.md`, `batch-7-savings-vault.md`, `batch-9-protocol-fee.md`, `batch-10-payout-protection.md`, `batch-11-ledger-foundation.md`, `batch-12-position-sensitive-protection.md`, `batch-13-operating-core-reputation-and-growth.md`, `fiat-architecture.md`, and `wallet-protocol-bridge.md`.
+Each batch has a corresponding doc under `docs/` with its trust boundary, state model, and production-replacement plan in detail: `batch-3-architecture.md`, `batch-4-adoption-layer.md`, `batch-5-giwa-testnet.md`, `batch-6-production-foundation.md`, `batch-7-savings-vault.md`, `batch-9-protocol-fee.md`, `batch-10-payout-protection.md`, `batch-11-ledger-foundation.md`, `batch-12-position-sensitive-protection.md`, `batch-13-operating-core-reputation-and-growth.md`, `batch-14-postgres-cutover.md`, `fiat-architecture.md`, and `wallet-protocol-bridge.md`.
